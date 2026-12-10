@@ -87,6 +87,10 @@ static _Atomic SInt64 gWriteHead = kNoWrite;   // sample time just past the last
 
 // Forwarding to the target. Touched only on gForwardQueue, except gTargetUID (gMutex).
 static dispatch_queue_t gForwardQueue = NULL;
+// Transport type we report: the target's (HDMI/DisplayPort). Reporting "Virtual" makes
+// macOS 27's AirPods routing (audioaccessoryd) read the Mac's output as its own virtual
+// Bluetooth route and hide the AirPods' mic and output. Keeps the last target's value.
+static _Atomic UInt32 gTransport = kAudioDeviceTransportTypeHDMI;
 static AudioObjectID gTargetDevice = kAudioObjectUnknown;
 static AudioDeviceIOProcID gTargetProc = NULL;
 static CFStringRef gTargetUID = NULL;
@@ -394,6 +398,11 @@ static void SetTarget(CFStringRef uid) {
                 pthread_mutex_lock(&gMutex);
                 gTargetUID = CFRetain(uid);
                 pthread_mutex_unlock(&gMutex);
+                AudioObjectPropertyAddress ta = { kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+                UInt32 t = 0, ts = sizeof(t);
+                if (AudioObjectGetPropertyData(dev, &ta, 0, NULL, &ts, &t) == 0 && t != 0 && t != kAudioDeviceTransportTypeVirtual
+                    && atomic_exchange(&gTransport, t) != t)
+                    NotifyChanged(kObjDevice, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal);
             }
         }
     }
@@ -592,7 +601,7 @@ static OSStatus Mando_GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectI
                 case kAudioDevicePropertyRelatedDevices:
                     RETURN_IDS(kObjDevice);
                 case kAudioDevicePropertyTransportType:
-                    CHECK_SIZE(4); *(UInt32 *)outData = kAudioDeviceTransportTypeVirtual; *outSize = 4; return 0;
+                    CHECK_SIZE(4); *(UInt32 *)outData = atomic_load(&gTransport); *outSize = 4; return 0;
                 case kAudioDevicePropertyClockDomain:
                     CHECK_SIZE(4); *(UInt32 *)outData = 0; *outSize = 4; return 0;
                 case kAudioDevicePropertyDeviceIsAlive:
